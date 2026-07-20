@@ -19,7 +19,9 @@ function prismaCliDatabaseUrl(): string {
   if (pooled) {
     return pooled;
   }
-  throw new Error("Set DIRECT_URL (Supabase ORM, port 5432) and DATABASE_URL (port 6543) in .env.local — see docs/SUPABASE-PRISMA-URLS.md");
+  // `prisma generate` (postinstall / Vercel) does not need a live DB URL.
+  // migrate / seed still require DIRECT_URL or DATABASE_URL in the environment.
+  return "postgresql://postgres:postgres@127.0.0.1:5432/postgres";
 }
 
 export default defineConfig({
