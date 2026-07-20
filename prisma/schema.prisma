@@ -1,0 +1,752 @@
+// Contractor Takeoff & Estimating — production schema
+// Geometry stored in document space; real-world values derived from active Calibration.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// --- Auth & org ---
+
+model User {
+  id        String   @id // Supabase auth user id (UUID)
+  email     String
+  name      String?
+  avatarUrl String?  @map("avatar_url")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  memberships        OrganizationMember[]
+  auditEvents          AuditEvent[]        @relation("UserAudit")
+  comments             Comment[]           @relation("CommentAuthor")
+  tasksCreated         Task[]              @relation("TaskCreatedBy")
+  tasksAssigned        Task[]              @relation("TaskAssignee")
+  calibrationsCreated  Calibration[]       @relation("CalibrationUser")
+  exports              Export[]            @relation("ExportUser")
+
+  @@map("users")
+}
+
+enum OrgRole {
+  OWNER
+  ADMIN
+  ESTIMATOR
+  PROJECT_MANAGER
+  SALES
+  FIELD_VERIFIER
+  REVIEWER
+}
+
+model Organization {
+  id        String   @id @default(cuid())
+  name      String
+  slug      String   @unique
+  logoKey   String?  @map("logo_key")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  members     OrganizationMember[]
+  projects    Project[]
+  products    Product[]
+  pricing     PricingBook[]
+  laborTables LaborRateTable[]
+
+  @@map("organizations")
+}
+
+model OrganizationMember {
+  id             String   @id @default(cuid())
+  userId         String   @map("user_id")
+  organizationId String   @map("organization_id")
+  role           OrgRole  @default(ESTIMATOR)
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, organizationId])
+  @@index([organizationId])
+  @@map("organization_members")
+}
+
+// --- Projects & addresses ---
+
+enum ProjectStatus {
+  DRAFT
+  ACTIVE
+  BIDDING
+  WON
+  LOST
+  COMPLETE
+  ARCHIVED
+}
+
+model Project {
+  id             String        @id @default(cuid())
+  organizationId String        @map("organization_id")
+  name           String
+  clientName     String?       @map("client_name")
+  jobNumber      String?       @map("job_number")
+  status         ProjectStatus @default(DRAFT)
+  createdAt      DateTime      @default(now()) @map("created_at")
+  updatedAt      DateTime      @updatedAt @map("updated_at")
+
+  organization  Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  address       ProjectAddress?
+  planSets      PlanSet[]
+  rooms         Room[]
+  comments      Comment[]
+  tasks         Task[]
+  estimateScenarios  EstimateScenario[]
+  proposals         Proposal[]
+  workOrders         WorkOrder[]  @relation("ProjectWorkOrders")
+  installerPackets   InstallerPacket[] @relation("ProjectInstallerPackets")
+
+  @@index([organizationId])
+  @@map("projects")
+}
+
+model ProjectAddress {
+  id         String  @id @default(cuid())
+  projectId  String  @unique @map("project_id")
+  line1      String
+  line2      String?
+  city       String?
+  state      String?
+  postalCode String? @map("postal_code")
+  country    String? @default("US")
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@map("project_addresses")
+}
+
+// --- Plan sets & sheets ---
+
+enum PlanDiscipline {
+  ARCHITECTURAL
+  FINISH
+  FLOORING
+  REFLECTED_CEILING
+  ELEVATION
+  DETAIL
+  ALTERNATE
+  MEP
+  STRUCTURAL
+  OTHER
+}
+
+model PlanSet {
+  id             String  @id @default(cuid())
+  projectId      String  @map("project_id")
+  name           String
+  /// Monotonic id within a project (version lineage)
+  edition        Int     @default(1)
+  revisionLabel  String? @map("revision_label")
+  /// Supabase storage path to original multi-page PDF
+  sourceObjectKey String @map("source_object_key")
+  sourceFileName  String @map("source_file_name")
+  pageCount       Int    @map("page_count")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  project Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  sheets  PlanSheet[]
+
+  @@index([projectId])
+  @@map("plan_sets")
+}
+
+/// One row per physical PDF page; primary surface for calibration & takeoff
+model PlanSheet {
+  id          String  @id @default(cuid())
+  planSetId   String  @map("plan_set_id")
+  pageIndex   Int     @map("page_index") // 0-based
+  name        String? // sheet number, e.g. A2.1
+  /// PDF page size in points (1/72")
+  widthPt     Float?  @map("width_pt")
+  heightPt    Float?  @map("height_pt")
+  rotation    Int     @default(0) // 0,90,180,270; triggers recalibration if changed
+  discipline  PlanDiscipline @default(ARCHITECTURAL)
+  thumbnailObjectKey String? @map("thumbnail_object_key")
+  ocrTitleBlock     Json?   @map("ocr_title_block")
+  ocrScaleNotes     Json?   @map("ocr_scale_notes")
+  isCalibrated      Boolean @default(false) @map("is_calibrated")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  planSet          PlanSet           @relation(fields: [planSetId], references: [id], onDelete: Cascade)
+  scaleDetections  ScaleDetection[]
+  calibrations     Calibration[]
+  ocrBlocks        SheetOcrBlock[]
+  takeoffLayers    TakeoffLayer[]
+  sheetVersions    SheetVersion[]
+  rooms            Room[]
+  aiJobs           AiJob[]
+
+  @@unique([planSetId, pageIndex])
+  @@index([planSetId])
+  @@map("plan_sheets")
+}
+
+/// Snapshot of sheet + geometry for version comparison
+model SheetVersion {
+  id          String   @id @default(cuid())
+  planSheetId String   @map("plan_sheet_id")
+  version     Int      @default(1)
+  label       String?
+  dataSnapshot Json?   @map("data_snapshot") // immutable summary for diff
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  planSheet PlanSheet @relation(fields: [planSheetId], references: [id], onDelete: Cascade)
+
+  @@unique([planSheetId, version])
+  @@map("sheet_versions")
+}
+
+enum ScaleSource {
+  PRINTED_NOTATION
+  USER_TWO_POINT
+  USER_DIMENSION
+  USER_KNOWN_DISTANCE
+  USER_LIBRARY
+  OCR_CANDIDATE
+}
+
+/// OCR / heuristic candidate; user may confirm via Calibration
+model ScaleDetection {
+  id            String  @id @default(cuid())
+  planSheetId   String  @map("plan_sheet_id")
+  rawText       String? @map("raw_text")
+  confidence    Float
+  /// Candidate scale, e.g. { type: "architectural", value: 48 } => 1/4"=1' => 1 doc unit = ? real units
+  candidateJson Json? @map("candidate_json")
+  source        String? // ocr box id
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  planSheet PlanSheet @relation(fields: [planSheetId], references: [id], onDelete: Cascade)
+
+  @@index([planSheetId])
+  @@map("scale_detections")
+}
+
+/// Active calibration; audit in calibration_events via AuditEvent or JSON trail
+model Calibration {
+  id             String  @id @default(cuid())
+  planSheetId    String  @map("plan_sheet_id")
+  createdById    String  @map("created_by_id")
+  /// Pixels (doc space) or PDF points per real-world base unit; transform stored as JSON
+  transformJson  Json    @map("transform_json")
+  realUnit       String  @map("real_unit") // e.g. ft, m, in
+  method         ScaleSource
+  confidence     Float?
+  warnings       String[] // human-readable
+  ocrDiscrepancy Boolean @default(false) @map("ocr_discrepancy")
+  isActive       Boolean @default(true) @map("is_active")
+  auditTrail     Json?   @map("audit_trail")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  planSheet PlanSheet @relation(fields: [planSheetId], references: [id], onDelete: Cascade)
+  createdBy User     @relation("CalibrationUser", fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@index([planSheetId])
+  @@map("calibrations")
+}
+
+model SheetOcrBlock {
+  id          String  @id @default(cuid())
+  planSheetId String  @map("plan_sheet_id")
+  /// Bounding box in doc space, normalized 0-1 or absolute points
+  boundsJson  Json   @map("bounds_json")
+  text        String
+  type        String? // title_block, scale, dimension, label
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  planSheet PlanSheet @relation(fields: [planSheetId], references: [id], onDelete: Cascade)
+
+  @@index([planSheetId])
+  @@map("sheet_ocr_blocks")
+}
+
+// --- Takeoff geometry (normalized) ---
+
+enum TakeoffType {
+  LINE
+  POLYLINE
+  RECTANGLE
+  POLYGON
+  COUNT
+  POINT
+  MARKUP
+  OPENING
+}
+
+model TakeoffLayer {
+  id          String  @id @default(cuid())
+  planSheetId String  @map("plan_sheet_id")
+  name        String
+  visible     Boolean @default(true)
+  color       String?
+  sortIndex   Int     @default(0) @map("sort_index")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  planSheet PlanSheet      @relation(fields: [planSheetId], references: [id], onDelete: Cascade)
+  objects   TakeoffObject[]
+
+  @@index([planSheetId])
+  @@map("takeoff_layers")
+}
+
+model TakeoffObject {
+  id            String  @id @default(cuid())
+  layerId       String  @map("layer_id")
+  type          TakeoffType
+  label         String?
+  category      String? // e.g. wall, carpet_area
+  trade         String?
+  color         String?
+  measurementType String? @map("measurement_type") // length, area, count
+  notes         String?
+  /// Extra props: waste rule id, formula key, style
+  propertiesJson Json?  @map("properties_json")
+  isAiDraft     Boolean @default(false) @map("is_ai_draft")
+  aiConfidence  Float?  @map("ai_confidence")
+  /// Normalized 2D geometry: interpret with active calibration
+  roomId        String? @map("room_id")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  layer   TakeoffLayer   @relation(fields: [layerId], references: [id], onDelete: Cascade)
+  room    Room?         @relation(fields: [roomId], references: [id], onDelete: SetNull)
+  vertices TakeoffVertex[]
+  lineItems EstimateLineItem[]
+
+  @@index([layerId])
+  @@index([roomId])
+  @@map("takeoff_objects")
+}
+
+model TakeoffVertex {
+  id             String  @id @default(cuid())
+  takeoffObjectId String  @map("takeoff_object_id")
+  orderIndex     Int     @map("order_index")
+  xDoc           Float   @map("x_doc")
+  yDoc           Float   @map("y_doc")
+
+  takeoffObject TakeoffObject @relation(fields: [takeoffObjectId], references: [id], onDelete: Cascade)
+
+  @@index([takeoffObjectId, orderIndex])
+  @@map("takeoff_vertices")
+}
+
+// --- Rooms ---
+
+model Room {
+  id          String  @id @default(cuid())
+  projectId   String  @map("project_id")
+  planSheetId String? @map("plan_sheet_id")
+  name        String?
+  floor       String? // e.g. "2" or "Level 1"
+  phase       String?
+  alternate   String?
+  /// Cached derived values; recomputable from geometry + calibration
+  grossAreaSqft   Float? @map("gross_area_sqft")
+  netAreaSqft     Float? @map("net_area_sqft")
+  wallLinearFt    Float? @map("wall_linear_ft")
+  perimeterFeet   Float? @map("perimeter_ft")
+  notes          String?
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  project  Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  planSheet PlanSheet? @relation(fields: [planSheetId], references: [id], onDelete: SetNull)
+  openings RoomOpening[]
+  takeoff  TakeoffObject[]
+  lineItems EstimateLineItem[]
+
+  @@index([projectId])
+  @@map("rooms")
+}
+
+model RoomOpening {
+  id     String  @id @default(cuid())
+  roomId String  @map("room_id")
+  type   String // door, window, opening
+  width  Float?  // real units when calibrated
+  height Float?
+  count  Int     @default(1)
+  label  String?
+
+  room Room @relation(fields: [roomId], references: [id], onDelete: Cascade)
+
+  @@index([roomId])
+  @@map("room_openings")
+}
+
+// --- Product & pricing (flooring) ---
+
+model ProductCategory {
+  id   String  @id @default(cuid())
+  slug String  @unique
+  name String
+
+  products Product[]
+
+  @@map("product_categories")
+}
+
+enum ProductUom {
+  SF
+  SY
+  LF
+  EA
+  ROLL
+  BOX
+  BUNDLE
+  HOUR
+  LOT
+}
+
+model Product {
+  id                 String  @id @default(cuid())
+  organizationId     String  @map("organization_id")
+  categoryId         String? @map("category_id")
+  sku                String
+  name               String
+  uom                ProductUom
+  defaultWasteFactor Float?  @map("default_waste_factor")
+  rollWidthFt        Float?  @map("roll_width_ft")
+  cartonCoverageSf  Float?  @map("carton_coverage_sf")
+  metadata          Json?   // seam rules, pattern, etc.
+  isActive          Boolean @default(true) @map("is_active")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  organization Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  category     ProductCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  lineItems    EstimateLineItem[]
+
+  @@unique([organizationId, sku])
+  @@index([organizationId])
+  @@map("products")
+}
+
+model PricingBook {
+  id             String  @id @default(cuid())
+  organizationId String  @map("organization_id")
+  name           String
+  isDefault      Boolean @default(false) @map("is_default")
+  validFrom      DateTime? @map("valid_from")
+  validTo        DateTime? @map("valid_to")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  rules         PricingRule[]
+  laborTables   LaborRateTable[]
+  wasteRules    WasteRuleTable[]
+  estimateScenarios EstimateScenario[]
+
+  @@index([organizationId])
+  @@map("pricing_books")
+}
+
+model PricingRule {
+  id            String  @id @default(cuid())
+  pricingBookId String  @map("pricing_book_id")
+  name          String
+  /// Versioned, explainable formula: JSON with AST or factor keys
+  ruleJson     Json   @map("rule_json")
+  productKind  String? @map("product_kind") // carpet, lvp, base, etc.
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  pricingBook PricingBook @relation(fields: [pricingBookId], references: [id], onDelete: Cascade)
+
+  @@index([pricingBookId])
+  @@map("pricing_rules")
+}
+
+model LaborRateTable {
+  id             String  @id @default(cuid())
+  organizationId String  @map("organization_id")
+  pricingBookId  String? @map("pricing_book_id")
+  name           String
+  ratesJson      Json    @map("rates_json") // trade -> $/UOM, minimums, etc.
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  pricingBook  PricingBook? @relation(fields: [pricingBookId], references: [id], onDelete: SetNull)
+  lineItems   EstimateLineItem[]
+
+  @@index([organizationId])
+  @@map("labor_rate_tables")
+}
+
+model WasteRuleTable {
+  id            String  @id @default(cuid())
+  pricingBookId String  @map("pricing_book_id")
+  name          String
+  rulesJson     Json    @map("rules_json")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  pricingBook PricingBook @relation(fields: [pricingBookId], references: [id], onDelete: Cascade)
+
+  @@index([pricingBookId])
+  @@map("waste_rule_tables")
+}
+
+// --- Estimates & outputs ---
+
+enum EstimateState {
+  DRAFT
+  REVIEW
+  APPROVED
+  SENT
+  WON
+  LOST
+}
+
+model EstimateScenario {
+  id            String  @id @default(cuid())
+  projectId     String  @map("project_id")
+  pricingBookId String? @map("pricing_book_id")
+  name          String
+  state         EstimateState @default(DRAFT)
+  /// Markup, margin, tax, rounding policy
+  pricingConfig Json?   @map("pricing_config")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  project    Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  pricingBook PricingBook? @relation(fields: [pricingBookId], references: [id], onDelete: SetNull)
+  lineItems  EstimateLineItem[]
+  proposals  Proposal[]
+
+  @@index([projectId])
+  @@map("estimate_scenarios")
+}
+
+model EstimateLineItem {
+  id             String  @id @default(cuid())
+  scenarioId     String  @map("scenario_id")
+  productId      String? @map("product_id")
+  roomId         String? @map("room_id")
+  takeoffObjectId String? @map("takeoff_object_id")
+  laborTableId   String? @map("labor_table_id")
+  /// Deterministic: qty base * factors + explain tree
+  quantityJson  Json?   @map("quantity_json")
+  unitPrice     Float?  @map("unit_price")
+  lineTotal     Float?  @map("line_total")
+  sortIndex     Int     @default(0) @map("sort_index")
+  label         String?
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  scenario      EstimateScenario @relation(fields: [scenarioId], references: [id], onDelete: Cascade)
+  product       Product?     @relation(fields: [productId], references: [id], onDelete: SetNull)
+  laborTable    LaborRateTable? @relation(fields: [laborTableId], references: [id], onDelete: SetNull)
+  takeoffObject TakeoffObject?  @relation(fields: [takeoffObjectId], references: [id], onDelete: SetNull)
+  room         Room?   @relation(fields: [roomId], references: [id], onDelete: SetNull)
+
+  @@index([scenarioId])
+  @@map("estimate_line_items")
+}
+
+model Proposal {
+  id            String  @id @default(cuid())
+  projectId     String  @map("project_id")
+  scenarioId    String? @map("scenario_id")
+  title         String
+  /// Generated PDF in storage
+  outputObjectKey String? @map("output_object_key")
+  branding      Json?   // logo, terms snapshot
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  project  Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  scenario EstimateScenario? @relation(fields: [scenarioId], references: [id], onDelete: SetNull)
+
+  @@index([projectId])
+  @@index([scenarioId])
+  @@map("proposals")
+}
+
+model WorkOrder {
+  id            String  @id @default(cuid())
+  projectId     String  @map("project_id")
+  title         String
+  /// Packet PDF / checklist
+  outputObjectKey String? @map("output_object_key")
+  payload       Json?   // room order, product lines
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  project Project @relation("ProjectWorkOrders", fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId])
+  @@map("work_orders")
+}
+
+model InstallerPacket {
+  id            String  @id @default(cuid())
+  projectId     String  @map("project_id")
+  title         String
+  outputObjectKey String? @map("output_object_key")
+  payload       Json?   // room schedule, field notes, annotated plan refs
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  project Project @relation("ProjectInstallerPackets", fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId])
+  @@map("installer_packets")
+}
+
+// --- Review & collab ---
+
+model Comment {
+  id         String  @id @default(cuid())
+  projectId  String  @map("project_id")
+  authorId   String  @map("author_id")
+  body       String
+  /// Optional anchor to sheet, object, etc.
+  targetJson Json?   @map("target_json")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  author  User   @relation("CommentAuthor", fields: [authorId], references: [id], onDelete: Cascade)
+
+  @@index([projectId])
+  @@map("comments")
+}
+
+enum TaskStatus {
+  OPEN
+  IN_PROGRESS
+  DONE
+  CANCELLED
+}
+
+model Task {
+  id          String  @id @default(cuid())
+  projectId   String  @map("project_id")
+  title       String
+  status      TaskStatus @default(OPEN)
+  createdById String? @map("created_by_id")
+  assigneeId  String? @map("assignee_id")
+  dueAt       DateTime? @map("due_at")
+  targetJson  Json?   @map("target_json")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  project  Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  createdBy User?  @relation("TaskCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  assignee  User?  @relation("TaskAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
+
+  @@index([projectId])
+  @@index([assigneeId])
+  @@map("tasks")
+}
+
+enum AuditAction {
+  QUANTITY_CHANGE
+  CALIBRATION_CHANGE
+  AI_ACCEPT
+  AI_REJECT
+  EXPORT
+  APPROVAL
+  SHEET_REVERSION
+  OTHER
+}
+
+model AuditEvent {
+  id         String  @id @default(cuid())
+  userId     String? @map("user_id")
+  action     AuditAction
+  entity     String? // model name
+  entityId   String? @map("entity_id")
+  payload    Json?
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  user User? @relation("UserAudit", fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([entity, entityId])
+  @@map("audit_events")
+}
+
+// --- AI pipeline ---
+
+enum AiJobStatus {
+  PENDING
+  RUNNING
+  SUCCEEDED
+  FAILED
+  CANCELLED
+}
+
+model AiJob {
+  id          String  @id @default(cuid())
+  planSheetId String? @map("plan_sheet_id")
+  type        String  // ocr, walls, rooms, etc.
+  status      AiJobStatus @default(PENDING)
+  /// Provider-agnostic: OpenAI, Anthropic, custom
+  provider   String? @map("provider")
+  inputJson  Json?   @map("input_json")
+  outputJson Json?  @map("output_json")
+  error      String?
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+  completedAt DateTime? @map("completed_at")
+
+  planSheet  PlanSheet?  @relation(fields: [planSheetId], references: [id], onDelete: SetNull)
+  suggestions AiSuggestion[]
+
+  @@index([status, createdAt])
+  @@index([planSheetId])
+  @@map("ai_jobs")
+}
+
+model AiSuggestion {
+  id         String  @id @default(cuid())
+  jobId      String  @map("job_id")
+  class      String  // room_boundary, wall_line, door, window, count_cluster
+  confidence Float
+  geometryJson Json  @map("geometry_json")
+  /// pending | accepted | rejected | edited
+  state      String  @default("pending")
+  userFeedback String? @map("user_feedback")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  job AiJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@index([jobId, state])
+  @@map("ai_suggestions")
+}
+
+// --- Exports (annotated PDF, CSV, etc.) ---
+
+model Export {
+  id          String  @id @default(cuid())
+  userId      String? @map("user_id")
+  kind        String  //annotated_plan, summary_pdf, xlsx, etc.
+  objectKey   String  @map("object_key")
+  metaJson    Json?   @map("meta_json")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  user User? @relation("ExportUser", fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@map("exports")
+}
