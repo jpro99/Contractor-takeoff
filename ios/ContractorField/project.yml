@@ -1,0 +1,35 @@
+name: ContractorField
+options:
+  bundleIdPrefix: com.jpro99
+  deploymentTarget:
+    iOS: "17.0"
+  xcodeVersion: "15.0"
+  createIntermediateGroups: true
+settings:
+  BASE_SDK: iphoneos
+  TARGETED_DEVICE_FAMILY: "2"
+  INFOPLIST_FILE: ContractorField/Info.plist
+  PRODUCT_BUNDLE_IDENTIFIER: com.jpro99.contractorfield
+  DEVELOPMENT_TEAM: "" # set your Team ID in Xcode
+  SWIFT_VERSION: "5.0"
+targets:
+  ContractorField:
+    type: application
+    platform: iOS
+    sources:
+      - ContractorField
+    settings:
+      PRODUCT_NAME: ContractorField
+      INFOPLIST_KEY_UILaunchScreen_Generation: YES
+      INFOPLIST_KEY_NSCameraUsageDescription: Camera is used with LiDAR to scan rooms.
+      INFOPLIST_KEY_NSWorldSensingUsageDescription: World sensing enables room measurement.
+    dependencies:
+      - sdk: RoomPlan.framework
+      - sdk: ARKit.framework
+schemes:
+  ContractorField:
+    build:
+      targets:
+        ContractorField: all
+    run:
+      config: Debug

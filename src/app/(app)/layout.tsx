@@ -48,10 +48,16 @@ function AppFrame({
 }) {
   return (
     <div className="bg-background flex min-h-svh">
-      <AppSidebar />
+      <div className="print:hidden">
+        <AppSidebar />
+      </div>
       <div className="flex min-h-svh min-w-0 flex-1 flex-col">
-        <AppHeader orgName={ctx.orgName} userEmail={ctx.email} />
-        <main className="custom-scrollbar flex-1 overflow-auto p-3 pt-0">{children}</main>
+        <div className="print:hidden">
+          <AppHeader orgName={ctx.orgName} userEmail={ctx.email} />
+        </div>
+        <main className="custom-scrollbar flex-1 overflow-auto p-3 pt-0 print:overflow-visible print:p-0">
+          {children}
+        </main>
       </div>
     </div>
   );

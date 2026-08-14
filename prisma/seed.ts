@@ -87,6 +87,35 @@ async function main() {
     update: {},
   });
 
+  const paintCat = await db.productCategory.upsert({
+    where: { slug: "paint" },
+    create: { slug: "paint", name: "Paint" },
+    update: {},
+  });
+  await db.product.upsert({
+    where: { organizationId_sku: { organizationId: org.id, sku: "PAINT-INT" } },
+    create: {
+      organizationId: org.id,
+      categoryId: paintCat.id,
+      sku: "PAINT-INT",
+      name: "Interior wall paint",
+      uom: ProductUom.SF,
+      defaultWasteFactor: 0.08,
+    },
+    update: {},
+  });
+
+  await db.bidRateCard.upsert({
+    where: { id: "rates-seed-001" },
+    create: {
+      id: "rates-seed-001",
+      organizationId: org.id,
+      name: "Default field rates",
+      isDefault: true,
+    },
+    update: { isDefault: true },
+  });
+
   const existingWaste = await db.wasteRuleTable.findFirst({ where: { pricingBookId: book.id, name: "Standard carpet waste" } });
   if (!existingWaste) {
     await db.wasteRuleTable.create({

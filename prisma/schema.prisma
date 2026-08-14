@@ -53,8 +53,36 @@ model Organization {
   products    Product[]
   pricing     PricingBook[]
   laborTables LaborRateTable[]
+  bidRateCards BidRateCard[]
 
   @@map("organizations")
+}
+
+/// Field bid rates for paint / flooring / labor (iPad + web rough estimate)
+model BidRateCard {
+  id                    String   @id @default(cuid())
+  organizationId        String   @map("organization_id")
+  name                  String   @default("Default field rates")
+  isDefault             Boolean  @default(true) @map("is_default")
+  flooringMaterialPerSf Float    @default(3.5) @map("flooring_material_per_sf")
+  flooringLaborPerSf    Float    @default(2.0) @map("flooring_labor_per_sf")
+  flooringWastePct      Float    @default(10) @map("flooring_waste_pct")
+  paintWallMaterialPerSf Float   @default(0.45) @map("paint_wall_material_per_sf")
+  paintWallLaborPerSf   Float    @default(0.85) @map("paint_wall_labor_per_sf")
+  paintCeilingMaterialPerSf Float @default(0.4) @map("paint_ceiling_material_per_sf")
+  paintCeilingLaborPerSf Float   @default(0.75) @map("paint_ceiling_labor_per_sf")
+  paintWastePct         Float    @default(8) @map("paint_waste_pct")
+  /// Hours per 100 SF flooring install (for schedule)
+  flooringHoursPer100Sf Float    @default(4) @map("flooring_hours_per_100_sf")
+  paintHoursPer100Sf    Float    @default(3.5) @map("paint_hours_per_100_sf")
+  laborHourlyBurden     Float    @default(65) @map("labor_hourly_burden")
+  createdAt             DateTime @default(now()) @map("created_at")
+  updatedAt             DateTime @updatedAt @map("updated_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+  @@map("bid_rate_cards")
 }
 
 model OrganizationMember {
@@ -347,6 +375,12 @@ model TakeoffVertex {
 
 // --- Rooms ---
 
+enum RoomSource {
+  MANUAL
+  FIELD_SCAN
+  PLAN_TAKEOFF
+}
+
 model Room {
   id          String  @id @default(cuid())
   projectId   String  @map("project_id")
@@ -355,11 +389,24 @@ model Room {
   floor       String? // e.g. "2" or "Level 1"
   phase       String?
   alternate   String?
-  /// Cached derived values; recomputable from geometry + calibration
+  source      RoomSource @default(MANUAL)
+  sortIndex   Int     @default(0) @map("sort_index")
+  /// Hotel / repeat: one scanned prototype × N identical rooms
+  roomTypeKey String? @map("room_type_key")
+  quantityMultiplier Int @default(1) @map("quantity_multiplier")
+  ceilingHeightFt Float? @map("ceiling_height_ft")
+  /// Cached derived values; recomputable from geometry + calibration / RoomPlan
   grossAreaSqft   Float? @map("gross_area_sqft")
   netAreaSqft     Float? @map("net_area_sqft")
   wallLinearFt    Float? @map("wall_linear_ft")
   perimeterFeet   Float? @map("perimeter_ft")
+  wallPaintSf     Float? @map("wall_paint_sf")
+  ceilingPaintSf  Float? @map("ceiling_paint_sf")
+  /// [{ id, lengthFt, label? }]
+  wallsJson       Json?  @map("walls_json")
+  /// Raw RoomPlan / device payload for audit
+  scanPayloadJson Json?  @map("scan_payload_json")
+  confirmedAt     DateTime? @map("confirmed_at")
   notes          String?
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
